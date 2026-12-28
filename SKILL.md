@@ -50,9 +50,11 @@ bash "$VL/install.sh"
 
 ## 换用哪个 AI
 
-- 默认：本机 PATH 里有 `codebuddy` 就用 WorkBuddy，没有就用 `claude`（Claude Code）。
-- 想固定其中一个，在 `~/.vibe-learning/settings.json` 里写 `{"agent": "workbuddy"}` 或 `{"agent": "claude"}`；下一次提问起生效。
+- 默认按 `codebuddy`（WorkBuddy）→ `codex`（Codex）→ `agy`（Antigravity）→ `claude`（Claude Code）自动检测。
+- 想固定其中一个，在 `~/.vibe-learning/settings.json` 里写 `{"backend": "workbuddy"}`（可选 `workbuddy`、`codex`、`agy`、`claude`；旧字段 `agent` 也兼容），下一次提问起生效；也可用环境变量 `VIBE_LEARNING_BACKEND` 覆盖。
+- 各后端可选模型 / 思考力度字段：`workbuddyModel` / `workbuddyEffort`、`codexModel` / `codexEffort`（也兼容 `model` / `effort`）、`agyModel` / `agyEffort`（默认 `gemini-helium-low`）。
 - 用 WorkBuddy 时，如果页面提示没登录：在后台运行 `python3 "<技能目录>/login-workbuddy.py"`，把输出的登录链接发给用户让他在浏览器点授权；登录成功后脚本会自己干净退出并写好 Vibe Learning 专用凭据。不要直接让他开普通 `codebuddy` 登录——那样登录窗口常驻后台，会和 Vibe Learning 的进程并发刷新令牌，导致会话被服务端吊销（反复报 401）。没装 `codebuddy` 的话，装 WorkBuddy Code CLI：`npm install -g @tencent-ai/codebuddy-code`（或 `brew install Tencent-CodeBuddy/tap/codebuddy-code`）。
+- 同一份目录可同时软链接到 `~/.workbuddy/skills/vibe-learning`、`~/.codex/skills/vibe-learning`、`~/.gemini/config/skills/vibe-learning`（以及 `~/.claude/skills/vibe-learning`），三端共用一个服务和数据目录。
 
 ## 出问题
 

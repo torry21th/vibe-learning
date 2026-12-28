@@ -71,12 +71,14 @@ bash install.sh
 
 ## 换成别的 AI
 
-整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`（以及它共用的 `spawnAgent()`）。现在支持两种命令行后端：
+整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`。现在内置 4 个命令行后端，默认按顺序自动检测：
 
-- **WorkBuddy**：`codebuddy -p`（WorkBuddy Code CLI）
+- **WorkBuddy**：`codebuddy -p`（保留串行优先队列和独立凭据）
+- **Codex**：`codex app-server`（JSON-RPC 流式）
+- **Antigravity**：`agy`（`stream-json` 流式）
 - **Claude Code**：`claude -p`
 
-想接别的命令行 AI，把仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改 `startAgent()` 就行。
+在 `~/.vibe-learning/settings.json` 里写 `{"backend": "codex"}`（可选 `workbuddy` / `codex` / `agy` / `claude`，兼容旧字段 `agent`）即可切换，下一次提问起生效；也支持环境变量 `VIBE_LEARNING_BACKEND`。同一份目录可以软链接到 `~/.workbuddy/skills/vibe-learning`、`~/.codex/skills/vibe-learning`、`~/.gemini/config/skills/vibe-learning` 共用。
 
 ## 它是怎么运转的
 
