@@ -61,7 +61,7 @@ bash install.sh
 - **花的是你 AI 命令行账号的额度**。每个回答都认真想，一个回答一般要一两分钟，比平时聊天花得多。
 - **用哪个 AI**：默认有 `codebuddy`（WorkBuddy Code CLI）就用它，没有就用 `claude`（Claude Code）。想固定其中一个，在 `~/.vibe-learning/settings.json` 里写 `{"agent": "workbuddy"}` 或 `{"agent": "claude"}`，下一次提问起生效。
 - **学习记录**存在 `~/.vibe-learning/`，只在你的电脑上。
-- **AI 能碰什么**：能上网查资料；只读得到每个学习项目自己的文件夹；只能往项目的 `files/` 里存东西；不能运行命令。想让它讲你电脑上的代码、软件，在 WorkBuddy 里说「让 Vibe Learning 能读我电脑上的文件」（会先跟你说清楚风险）。
+- **AI 能碰什么**：能上网查资料；不能运行命令。WorkBuddy / Codex / Claude 后端只读得到每个学习项目自己的文件夹、只能往项目的 `files/` 里写；**Antigravity（`agy`）后端例外**：因 `agy` 命令行 `--settings` 中 `deny` 永远覆盖 `allow`、且未命中 `deny` 的读写会被放行，`agy` 目前采用「禁止终端命令、禁止改写 `topic.json`/`data/`/`media/`/`source/` 与项目内非 `files/` 项、禁止读写 `~/.vibe-learning` 其他兄弟项目及 `~/.ssh` / `~/.gemini` 等敏感目录和 shell 启动文件 + 提示词约束」，**并非对任意项目外路径的硬隔离**。想让它讲你电脑上的代码、软件，在对话里说「让 Vibe Learning 能读我电脑上的文件」（会先跟你说清楚风险）。
 - 目前只支持 Mac，页面和回答都是中文。
 
 ## 更新和卸载

@@ -11,6 +11,8 @@
 // backend（兼容旧字段 agent）固定；默认按 workbuddy → codex → agy → claude 自动检测。
 // 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
+// 注：Antigravity（agy）后端的 --settings 中 deny 永远覆盖 allow，且未命中 deny 的读写会被放行，
+// 因此 agy 后端是「关键目录与敏感路径 deny + 提示词约束」，并非严格白名单硬隔离（见 buildAgyPermissions）。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -950,27 +952,85 @@ function agyEffort() {
   const s = String(settings().agyEffort || '').trim().toLowerCase();
   return AGY_EFFORTS.has(s) ? s : '';
 }
+const AGY_SENSITIVE_READ_NAMES = [
+  '.ssh', '.gnupg', '.aws', '.kube', '.docker', '.netrc', '.npmrc', '.pypirc', '.git-credentials',
+  '.config/gh', '.config/gcloud', '.gemini', '.claude', '.codex', '.workbuddy', '.codebuddy',
+  'Library/Keychains',
+];
+const AGY_SENSITIVE_WRITE_NAMES = [
+  ...AGY_SENSITIVE_READ_NAMES,
+  '.zshrc', '.zprofile', '.zshenv', '.bashrc', '.bash_profile', '.profile', '.gitconfig',
+];
+function isWithin(target, base) {
+  const rel = path.relative(path.resolve(base), path.resolve(target));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+function listSiblingPaths(parent, keep) {
+  const out = [];
+  const keepSet = new Set(keep.map((p) => path.resolve(p)));
+  try {
+    for (const name of fs.readdirSync(parent)) {
+      const full = path.resolve(parent, name);
+      if (!keepSet.has(full)) out.push(full);
+    }
+  } catch { /* 目录不存在 */ }
+  return out;
+}
+// 注意：agy 的 deny 永远覆盖 allow，且 request-review 对未命中 deny 的读写会放行，
+// 因此无法靠 read_file(*)/write_file(*) 做默认拒绝白名单，这里改为尽力 deny 关键与敏感路径。
 function buildAgyPermissions(cwd, tools, dirs = [], wide = false) {
   const deny = ['command(*)', 'mcp(*)', 'execute_url(*)', 'download_url(*)'];
   const allow = [];
-  if (tools === 'learn') {
+  const cwdAbs = path.resolve(cwd);
+  const dirsAbs = dirs.map((d) => path.resolve(d));
+  const home = os.homedir();
+  const rootAbs = path.resolve(ROOT);
+  const inSensitiveList = (names) => names
+    .map((rel) => path.join(home, rel))
+    .filter((p) => !dirsAbs.some((d) => isWithin(d, p) || isWithin(p, d)) && !isWithin(cwdAbs, p));
+  if (tools === 'learn' || tools === 'research') {
+    const rootSiblings = isWithin(cwdAbs, rootAbs)
+      ? listSiblingPaths(rootAbs, [cwdAbs, ...dirsAbs.filter((d) => isWithin(d, rootAbs))])
+      : [];
+    const rootMeta = ['codebuddy-auth.info', 'settings.json', 'profile.json'].map((f) => path.join(rootAbs, f));
+    if (!wide) {
+      const readDeny = [...inSensitiveList(AGY_SENSITIVE_READ_NAMES), ...rootSiblings, ...rootMeta]
+        .filter((p) => !dirsAbs.some((d) => isWithin(d, p)));
+      deny.push(...readDeny.map((p) => `read_file(${p})`));
+    } else {
+      const hardReadDeny = [
+        path.join(rootAbs, 'codebuddy-auth.info'),
+        path.join(home, '.gemini', 'oauth_creds.json'),
+        path.join(home, '.ssh'),
+        path.join(home, '.gnupg'),
+      ].filter((p) => !dirsAbs.some((d) => isWithin(d, p)));
+      deny.push(...hardReadDeny.map((p) => `read_file(${p})`));
+    }
     deny.push(
-      `write_file(${path.join(cwd, 'topic.json')})`,
-      `write_file(${path.join(cwd, 'data')})`,
-      `write_file(${path.join(cwd, 'media')})`,
-      `write_file(${path.join(cwd, 'source')})`,
-      ...dirs.map((d) => `write_file(${d})`),
+      ...AGY_SENSITIVE_WRITE_NAMES.map((rel) => path.join(home, rel)).map((p) => `write_file(${p})`),
+      ...listSiblingPaths(rootAbs, [cwdAbs]).map((p) => `write_file(${p})`),
+      ...rootMeta.map((p) => `write_file(${p})`),
     );
-    allow.push('read_url(*)', `read_file(${cwd})`, `write_file(${path.join(cwd, 'files')})`, ...dirs.map((d) => `read_file(${d})`));
-    if (wide) allow.push('read_file(*)');
-  } else if (tools === 'research') {
-    deny.push('write_file(*)');
-    allow.push('read_url(*)', `read_file(${cwd})`, ...dirs.map((d) => `read_file(${d})`));
-    if (wide) allow.push('read_file(*)');
+    if (tools === 'learn') {
+      deny.push(
+        `write_file(${path.join(cwdAbs, 'topic.json')})`,
+        `write_file(${path.join(cwdAbs, 'data')})`,
+        `write_file(${path.join(cwdAbs, 'media')})`,
+        `write_file(${path.join(cwdAbs, 'source')})`,
+        ...listSiblingPaths(cwdAbs, [path.join(cwdAbs, 'files')]).map((p) => `write_file(${p})`),
+        ...dirsAbs.map((d) => `write_file(${d})`),
+      );
+      allow.push('read_url(*)', `read_file(${cwdAbs})`, `write_file(${path.join(cwdAbs, 'files')})`, ...dirsAbs.map((d) => `read_file(${d})`));
+      if (wide) allow.push('read_file(*)');
+    } else {
+      deny.push('write_file(*)');
+      allow.push('read_url(*)', `read_file(${cwdAbs})`, ...dirsAbs.map((d) => `read_file(${d})`));
+      if (wide) allow.push('read_file(*)');
+    }
   } else {
     deny.push('write_file(*)', 'read_file(*)', 'read_url(*)');
   }
-  return { toolPermission: 'request-review', permissions: { deny, allow } };
+  return { toolPermission: 'request-review', permissions: { deny: [...new Set(deny)], allow: [...new Set(allow)] } };
 }
 function startAgyAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const bin = agyCli();
@@ -984,9 +1044,9 @@ function startAgyAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () =
   const perms = buildAgyPermissions(cwd, tools, dirs, wide);
   const scopeNote = !hasTools
     ? '\n\n本次不要调用任何工具，直接按要求输出。'
-    : (!wide ? '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Antigravity 里说「让 Vibe Learning 能读我电脑上的文件」。' : '')
+    : (!wide ? '\n\n这台电脑上，只允许读当前学习项目的文件夹和材料里列出的资料路径，不要读取无关或私密文件。' : '')
       + (tools === 'learn'
-        ? '\n\n只能往当前目录的 files/ 里保存文件，不要修改 topic.json 或 data/，不要执行终端命令。'
+        ? '\n\n只能往当前目录的 files/ 里保存文件，不要修改 topic.json、data/、项目内其它文件或项目外文件，不要执行终端命令。'
         : '\n\n本次只需调研并输出 JSON，不要修改或创建任何文件，不要执行终端命令。');
   const fullPrompt = SYSTEM + scopeNote + '\n\n' + prompt;
   const model = agyModel();
