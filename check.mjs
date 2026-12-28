@@ -64,6 +64,12 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    // 只有 say 但图里没写 data-say 时，说明文字要退回显示在图上方
+    { t: 'view', kind: 'steps', title: 'say 缺 data-say 回退', alt: '两页，话没画进图里', steps: [{ say: '回退第一页说明' }, { say: '回退第二页说明' }], svg: '<svg viewBox="0 0 600 120"><rect x="20" y="20" width="120" height="40" rx="6" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="200" y="20" width="120" height="40" rx="6" style="fill:var(--marker)"/></g></svg>' },
+    // steps 长度少于 SVG 里的最大 data-step 时，自动补齐翻页数
+    { t: 'view', kind: 'steps', title: 'data-step 自动补齐', alt: 'steps 只有一页但图有三步', steps: [{ say: '只有第一页文字' }], svg: '<svg viewBox="0 0 600 120"><rect x="20" y="20" width="100" height="40" rx="6" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="180" y="20" width="100" height="40" rx="6" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><g data-step="3"><rect x="340" y="20" width="100" height="40" rx="6" style="fill:var(--marker)"/></g></svg>' },
+    // steps 写成纯字符串数组时：当成 { say } 渲染；图里没有 data-say 时显示在图上方并随翻页切换
+    { t: 'view', kind: 'steps', title: 'steps 纯字符串兼容', alt: '两页纯字符串说明', steps: ['纯字符串第一步', '纯字符串第二步'], svg: '<svg viewBox="0 0 600 120"><rect x="20" y="20" width="120" height="40" rx="6" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="200" y="20" width="120" height="40" rx="6" style="fill:var(--marker)"/></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
@@ -99,6 +105,9 @@ const runner = `<script>
   const out = [];
   const name = (el) => el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : '');
   const text = (el) => (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+  // 新版 Chrome 的 getComputedStyle 会返回 color(srgb ...)，先用浏览器自己序列化期望值再比
+  const normColor = (c) => { const d = document.createElement('div'); d.style.color = c; document.body.appendChild(d); const v = getComputedStyle(d).color; d.remove(); return v; };
+  const sameBg = (el, expected) => el && getComputedStyle(el).backgroundColor === normColor(expected);
   const pageScroll = (where) => {
     document.querySelectorAll('.scroll').forEach((s) => { s.scrollTop = 1e7; });
     window.scrollTo(0, 1e7);
@@ -227,11 +236,62 @@ const runner = `<script>
         if (k) st.querySelector('[data-stmove="1"]').click();
         if (said() !== want[k]) out.push({ where: '边讲边画', kind: '第 ' + (k + 1) + ' 页的话不对', detail: '应该' + want[k] + '，实际' + said() });
       }
-      // 停在第 2 页，侧栏卡片里的那张也翻到第 2 页：看重画（标记、点「问 Claude」）后还在不在
+      // 停在第 2 页，侧栏卡片里的那张也翻到第 2 页：看重画（标记、点「问 WorkBuddy」）后还在不在
       st.querySelector('[data-stgo="1"]').click();
       const cst = cardSays();
       if (!cst) out.push({ where: '边讲边画', kind: '侧栏卡片里的一步步的图没画出来', detail: '' });
       else cst.querySelector('[data-stgo="1"]').click();
+    },
+    () => {
+      // 只有 steps[].say、图里没写 data-say 时：不加 .says，说明文字要显示在图上方并随翻页切换
+      const fig = sample().querySelector('figure[aria-label="两页，话没画进图里"]');
+      const st = fig && fig.querySelector('.st');
+      if (!st) { out.push({ where: 'say 缺 data-say 回退', kind: '没画出来', detail: '' }); return; }
+      if (st.classList.contains('says')) out.push({ where: 'say 缺 data-say 回退', kind: '图里没有 data-say 却加了 .says', detail: '' });
+      const want = ['回退第一页说明', '回退第二页说明'];
+      for (let k = 0; k < 2; k++) {
+        if (k) st.querySelector('[data-stmove="1"]').click();
+        const cap = st.querySelector('.st-frame.on .st-cap');
+        if (!cap || getComputedStyle(cap).display === 'none' || !cap.offsetParent || !cap.textContent.includes(want[k])) {
+          out.push({ where: 'say 缺 data-say 回退', kind: '第 ' + (k + 1) + ' 页说明没显示出来', detail: cap ? cap.textContent : '无 .st-cap' });
+        }
+      }
+    },
+    () => {
+      // steps 长度少于 SVG 最大 data-step 时：补齐圆点和翻页按钮，第 2、3 步也能翻出来
+      const fig = sample().querySelector('figure[aria-label="steps 只有一页但图有三步"]');
+      const st = fig && fig.querySelector('.st');
+      if (!st) { out.push({ where: 'data-step 自动补齐', kind: '没画出来', detail: '' }); return; }
+      const dots = st.querySelectorAll('.st-dot').length;
+      if (dots !== 3) out.push({ where: 'data-step 自动补齐', kind: '页数没补到 3 页', detail: String(dots) });
+      for (let k = 0; k < Math.min(3, dots); k++) {
+        if (k) st.querySelector('[data-stmove="1"]').click();
+        const s2 = st.querySelector('.st-pic [data-step="2"]');
+        const s3 = st.querySelector('.st-pic [data-step="3"]');
+        const got = (s2 && getComputedStyle(s2).visibility !== 'hidden' ? '亮' : '暗') + (s3 && getComputedStyle(s3).visibility !== 'hidden' ? '亮' : '暗');
+        const want = ['暗暗', '亮暗', '亮亮'][k];
+        if (got !== want) out.push({ where: 'data-step 自动补齐', kind: '第 ' + (k + 1) + ' 页亮出来的东西不对', detail: '应该' + want + '，实际' + got });
+      }
+    },
+    () => {
+      // steps 写成纯字符串数组（模型偶发省略 { say } 对象包装）时：文案不能丢，图里无 data-say 则显示在图上方
+      const fig = sample().querySelector('figure[aria-label="两页纯字符串说明"]');
+      const st = fig && fig.querySelector('.st');
+      if (!st) { out.push({ where: 'steps 纯字符串兼容', kind: '没画出来', detail: '' }); return; }
+      if (st.classList.contains('says')) out.push({ where: 'steps 纯字符串兼容', kind: '图里没有 data-say 却加了 .says', detail: '' });
+      const dots = st.querySelectorAll('.st-dot').length;
+      if (dots !== 2) out.push({ where: 'steps 纯字符串兼容', kind: '页数不对', detail: String(dots) });
+      const want = ['纯字符串第一步', '纯字符串第二步'];
+      for (let k = 0; k < Math.min(2, dots); k++) {
+        if (k) st.querySelector('[data-stmove="1"]').click();
+        const cap = st.querySelector('.st-frame.on .st-cap');
+        if (!cap || getComputedStyle(cap).display === 'none' || !cap.offsetParent || !cap.textContent.includes(want[k])) {
+          out.push({ where: 'steps 纯字符串兼容', kind: '第 ' + (k + 1) + ' 页说明没显示出来', detail: cap ? cap.textContent : '无 .st-cap' });
+        }
+        const s2 = st.querySelector('.st-pic [data-step="2"]');
+        const vis = s2 && getComputedStyle(s2).visibility !== 'hidden';
+        if (vis !== (k === 1)) out.push({ where: 'steps 纯字符串兼容', kind: '第 ' + (k + 1) + ' 页图形状态不对', detail: vis ? '亮' : '暗' });
+      }
     },
     () => {
       // 一步步的图：「下一步」翻到第二张，「上一步」在第一张时藏着
@@ -306,7 +366,7 @@ const runner = `<script>
       const n = sample().querySelectorAll('mark.hl').length;
       bar.querySelector('[data-sb="mark"]').click();
       if (sample().querySelectorAll('mark.hl').length <= n) out.push({ where: '选中', kind: '点「标记」没标上', detail: '' });
-      // 在图里选中一段，问 Claude：侧栏出一张新卡片，带输入框
+      // 在图里选中一段，问 WorkBuddy：侧栏出一张新卡片，带输入框
       const el = sample().querySelector('.v-cause .ca-n');
       select(el.firstChild, 0, el.firstChild, el.firstChild.data.length);
     },
@@ -318,9 +378,9 @@ const runner = `<script>
       const bar = document.getElementById('selbar');
       if (bar.hidden) { out.push({ where: '选中', kind: '在图里选中文字后没出工具条', detail: '' }); return; }
       bar.querySelector('[data-sb="note"]').click();
-      saysKept('点「问 Claude」以后');
+      saysKept('点「问 WorkBuddy」以后');
       const card = document.querySelector('#rail .card.on');
-      if (!card || !card.querySelector('.card-input') || document.activeElement !== card.querySelector('.card-input')) out.push({ where: '选中', kind: '点「问 Claude」后侧栏没出新备注、或输入框没聚焦', detail: '' });
+      if (!card || !card.querySelector('.card-input') || document.activeElement !== card.querySelector('.card-input')) out.push({ where: '选中', kind: '点「问 WorkBuddy」后侧栏没出新备注、或输入框没聚焦', detail: '' });
       if (cardsOverlap()) out.push({ where: '选中', kind: '新备注和别的卡片叠在一起', detail: '' });
       // 单击侧栏的卡片：展开成整页
       const c1 = document.querySelector('#rail .card[data-t="zz-t1"]');
@@ -373,9 +433,9 @@ const runner = `<script>
           // 页顶引用那段放进一个淡红色块；页面背景不动，也不用渐变
           const RED = 'rgb(254, 235, 236)';
           const hd = getComputedStyle(document.querySelector('#main .thread-head'));
-          if (hd.backgroundColor !== RED) out.push({ where: '颜色', kind: '标了红，页顶引用那段没放进淡红色块', detail: hd.backgroundColor });
+          if (!sameBg(document.querySelector('#main .thread-head'), RED)) out.push({ where: '颜色', kind: '标了红，页顶引用那段没放进淡红色块', detail: hd.backgroundColor });
           const sc = getComputedStyle(document.getElementById('stream-scroll'));
-          if (sc.backgroundColor !== 'rgba(0, 0, 0, 0)' || sc.backgroundImage !== 'none') out.push({ where: '颜色', kind: '标了色的页，整个页面背景也变了色', detail: sc.backgroundColor + ' ' + sc.backgroundImage.slice(0, 40) });
+          if (!sameBg(document.scrollingElement || document.body, 'rgba(0, 0, 0, 0)') || sc.backgroundImage !== 'none') out.push({ where: '颜色', kind: '标了色的页，整个页面背景也变了色', detail: sc.backgroundColor + ' ' + sc.backgroundImage.slice(0, 40) });
         }
       }
       if (!document.querySelector('#rail .card[data-t="zz-t2"]')) out.push({ where: '备注页', kind: '备注的备注没显示在侧栏', detail: '' });
@@ -405,7 +465,7 @@ const runner = `<script>
       // 颜色：页顶标的红，地图里那一页整块是淡红；在地图里给另一页标绿，地图不关、就地变绿
       const rb = mv.querySelector('.mblock[data-t="zz-t1"][data-tag="red"]');
       if (!rb) out.push({ where: '颜色', kind: '页顶标的红，地图里没显示', detail: '' });
-      else if (getComputedStyle(rb).backgroundColor !== 'rgb(254, 235, 236)') out.push({ where: '颜色', kind: '地图里标了红的那一页，没有整块上色', detail: '' });
+      else if (!sameBg(rb, 'rgb(254, 235, 236)')) out.push({ where: '颜色', kind: '地图里标了红的那一页，没有整块上色', detail: '' });
       const mp = mv.querySelector('.mcpick[data-cpick="zz-t2"]');
       if (!mp) out.push({ where: '颜色', kind: '地图里的块没有标颜色的小圆圈', detail: '' });
       else {
@@ -424,7 +484,7 @@ const runner = `<script>
       if (!document.getElementById('mapview').hidden) out.push({ where: '地图', kind: '点了一行没关', detail: '' });
       if (document.querySelector('#main .thread-head') || !document.querySelector('#main .qa[data-qa="zz-check"]')) out.push({ where: '地图', kind: '点问题没跳回它那一页', detail: '' });
       if (!document.querySelector('#rail .card[data-t="zz-t1"][data-tag="red"]') || !document.querySelector('#main .cm[data-t="zz-t1"][data-tag="red"]')) out.push({ where: '颜色', kind: '标了红的备注，卡片或原文里划线的那段没变红', detail: '' });
-      else if (getComputedStyle(document.querySelector('#rail .card[data-t="zz-t1"]')).backgroundColor !== 'rgb(254, 235, 236)') out.push({ where: '颜色', kind: '标了红的卡片，没有整块上色', detail: '' });
+      else if (!sameBg(document.querySelector('#rail .card[data-t="zz-t1"]'), 'rgb(254, 235, 236)')) out.push({ where: '颜色', kind: '标了红的卡片，没有整块上色', detail: '' });
       if (document.getElementById('stream-scroll').dataset.tag) out.push({ where: '颜色', kind: '回到没标色的开头那一页，背景还带着颜色', detail: '' });
       pageScroll('来回跳之后');
       // 点一处已有的标记：要出「取消标记」，松开鼠标后的那次检查不能把工具条收回去
@@ -449,7 +509,7 @@ const runner = `<script>
     () => {
       const bar = document.getElementById('selbar');
       if (bar.hidden) { out.push({ where: '标记', kind: '在问题里选中文字后没出工具条', detail: '' }); return; }
-      if (bar.querySelector('[data-sb="note"]')) out.push({ where: '标记', kind: '问题里的工具条不该有「问 Claude」', detail: '' });
+      if (bar.querySelector('[data-sb="note"]')) out.push({ where: '标记', kind: '问题里的工具条不该有「问 WorkBuddy」', detail: '' });
       const n = question().querySelectorAll('mark.hl').length;
       bar.querySelector('[data-sb="mark"]').click();
       if (question().querySelectorAll('mark.hl').length <= n) out.push({ where: '标记', kind: '在问题里点「标记」没标上', detail: '' });
@@ -695,7 +755,8 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', 'file://' + file],
+    // 固定浅色外观：上面的上色断言按浅色 --tc 校验，深色系统下 --tc 会变成深色混色
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--blink-settings=preferredColorScheme=1', `--window-size=${size}`, '--virtual-time-budget=30000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);

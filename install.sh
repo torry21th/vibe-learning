@@ -1,25 +1,24 @@
 #!/bin/bash
-# Vibe Learning：安装，或者更新到最新（只支持 Mac）。
+# Vibe Learning（WorkBuddy 版）：安装，或者更新到最新（只支持 Mac）。
 #
-#   curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install.sh | bash
+#   cd vibe-learning && bash install.sh
 #
 # 做的事：
-#   1. 确认这台 Mac 上装了 Claude Code
-#   2. 把程序放到 ~/.claude/skills/vibe-learning/（它同时是一个 Claude Code skill，打 /vibe-learning 就能用）
+#   1. 看看本机有没有能回答的 AI 命令行：WorkBuddy 的 codebuddy 优先，其次 Claude Code（没有也能先装，页面等装好再问）
+#   2. 把程序复制到 ~/.workbuddy/skills/vibe-learning/（它是一个 WorkBuddy skill，在 WorkBuddy 里打 /vibe-learning 就能用）
 #   3. 找一个 18 版以上的 Node；没有就下载官方的一份，只放在 ~/.vibe-learning/_node/，不动系统
 #   4. 运行 setup.mjs：在「应用程序」里做 Vibe Learning 图标、桌面放一个快捷方式、打开首页
 # 学习记录在 ~/.vibe-learning/，更新时不动。
 #
-# 测试用的环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装，不下载）、VIBE_LEARNING_DIR（装到哪）、
+# 源文件夹从哪来：VIBE_LEARNING_SOURCE → 这个脚本所在的文件夹（仓库里）→ 上次装的时候记下的（$DATA/.source）
+# 测试用的环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装）、VIBE_LEARNING_DIR（装到哪）、
 # VIBE_LEARNING_HOME（数据目录）、VIBE_LEARNING_APP_DIR、VIBE_LEARNING_DESKTOP、VIBE_LEARNING_NO_OPEN、VIBE_LEARNING_NODE_DOWNLOAD
 set -euo pipefail
 
-# 整个脚本包在 main 里：用 curl … | bash 运行时，bash 先读完整个脚本再执行
+# 整个脚本包在 main 里，出错前的输出不会被截断
 main() {
 
-  REPO="Tasihi89/vibe-learning"
-  BRANCH="main"
-  DIR="${VIBE_LEARNING_DIR:-$HOME/.claude/skills/vibe-learning}"
+  DIR="${VIBE_LEARNING_DIR:-$HOME/.workbuddy/skills/vibe-learning}"
   DATA="${VIBE_LEARNING_HOME:-$HOME/.vibe-learning}"
   NODE_MAJOR=22
 
@@ -28,45 +27,42 @@ main() {
 
   [ "$(uname -s)" = "Darwin" ] || fail "Vibe Learning 目前只支持 Mac。"
 
-  # ---------- 1. Claude Code ----------
-  step "检查 Claude Code"
-  CLAUDE="$(command -v claude 2>/dev/null || true)"
-  for c in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /opt/homebrew/bin/claude /usr/local/bin/claude; do
-    if [ -z "$CLAUDE" ] && [ -x "$c" ]; then CLAUDE="$c"; fi
-  done
-  [ -n "$CLAUDE" ] || fail "这台电脑上找不到 Claude Code。先装好它并登录（https://claude.com/claude-code），再运行一次。"
-  # 图标会记下现在的 PATH，确保里面有 claude
-  export PATH="$(dirname "$CLAUDE"):$PATH"
-  echo "  找到了：$CLAUDE"
+  # ---------- 1. AI 命令行 ----------
+  step "检查 AI 命令行"
+  CB="$(command -v codebuddy 2>/dev/null || true)"
+  CL="$(command -v claude 2>/dev/null || true)"
+  if [ -n "$CB" ]; then
+    echo "  找到了 WorkBuddy 的 codebuddy：$CB"
+  elif [ -n "$CL" ]; then
+    echo "  没找到 codebuddy（WorkBuddy Code CLI）；找到了 Claude Code：${CL}（页面会先用它回答）"
+  else
+    echo "  既没找到 codebuddy（WorkBuddy Code CLI），也没找到 Claude Code。"
+    echo "  页面要等装好并登录其中一个才能回答，见 README 的「安装」。"
+  fi
 
   # ---------- 2. 程序 ----------
-  step "下载 Vibe Learning"
+  step "复制 Vibe Learning"
   mkdir -p "$(dirname "$DIR")"
   if [ -e "$DIR" ] && [ ! -f "$DIR/serve.mjs" ]; then
     fail "$DIR 已经有别的东西了（不是 Vibe Learning）。挪走它再运行一次。"
   fi
-  can_git() { /usr/bin/xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null 2>&1; }
-  if [ -n "${VIBE_LEARNING_SOURCE:-}" ]; then
-    mkdir -p "$DIR"
-    rsync -a --delete --exclude .git --exclude local "$VIBE_LEARNING_SOURCE/" "$DIR/"
-    echo "  从 $VIBE_LEARNING_SOURCE 复制好了"
-  elif [ -d "$DIR/.git" ] && can_git; then
-    git -C "$DIR" pull --ff-only --quiet || fail "$DIR 里的文件改过，没法自动更新。用 git 自己合并一下，或者删掉这个文件夹再装。"
-    echo "  更新好了"
-  elif [ ! -e "$DIR" ] && can_git; then
-    git clone --quiet --depth 1 -b "$BRANCH" "https://github.com/$REPO.git" "$DIR" || fail "下载失败，看看网络（上 GitHub 要开代理的话，先打开代理）。"
-    echo "  下载好了"
+  SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+  SRC="${VIBE_LEARNING_SOURCE:-}"
+  if [ -z "$SRC" ] && [ -f "$SELF_DIR/serve.mjs" ] && [ "$SELF_DIR" != "$DIR" ]; then SRC="$SELF_DIR"; fi
+  if [ -z "$SRC" ] && [ -f "$DATA/.source" ]; then SRC="$(cat "$DATA/.source")"; fi
+  if [ -n "$SRC" ]; then
+    [ -f "$SRC/serve.mjs" ] || fail "$SRC 里没有 serve.mjs，不是 Vibe Learning 的文件夹。"
+    if [ "$SRC" != "$DIR" ]; then
+      mkdir -p "$DIR"
+      rsync -a --delete --exclude .git --exclude local "$SRC/" "$DIR/"
+    fi
+    mkdir -p "$DATA"
+    printf '%s\n' "$SRC" > "$DATA/.source"
+    echo "  从 $SRC 复制好了"
+  elif [ -f "$DIR/serve.mjs" ]; then
+    echo "  已经装在 ${DIR}；没找到源文件夹，只重做图标和首页"
   else
-    # 没有 git（新 Mac 上常见）：下载压缩包
-    TMP="$(mktemp -d)"
-    trap 'rm -rf "$TMP"' EXIT
-    curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$TMP" \
-      || fail "下载失败，看看网络（上 GitHub 要开代理的话，先打开代理）。"
-    SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-    [ -f "$SRC/serve.mjs" ] || fail "下载下来的东西不对。"
-    mkdir -p "$DIR"
-    rsync -a --delete --exclude .git --exclude local "$SRC/" "$DIR/"
-    echo "  下载好了"
+    fail "没找到 Vibe Learning 的源文件夹：请在 vibe-learning 仓库文件夹里运行 bash install.sh。"
   fi
 
   # ---------- 3. Node ----------
@@ -105,7 +101,7 @@ main() {
 
   # ---------- 4. 图标、快捷方式、打开 ----------
   step "做图标，打开首页"
-  "$NODE" "$DIR/setup.mjs"
+  VIBE_LEARNING_HOME="$DATA" "$NODE" "$DIR/setup.mjs"
 }
 
 main "$@"

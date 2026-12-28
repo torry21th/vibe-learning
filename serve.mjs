@@ -6,7 +6,8 @@
 //   node serve.mjs run        在前台运行（看日志、调试用）
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
-// 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
+// 页面里提问，优先走 WorkBuddy Code CLI（codebuddy，在终端登录一次 WorkBuddy / 腾讯云 CodeBuddy 账号）；
+// 本机没装 codebuddy 时回退到 Claude Code（claude -p）。可用数据目录 settings.json 的 agent 固定（workbuddy / claude）。
 // 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
@@ -251,7 +252,11 @@ async function newTopic(req, res) {
   };
   writeJson(path.join(dir, 'topic.json'), topic);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  prepareTopic(dir, q).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
+  // 稍微等一下再开题，让页面跳转后的首问先抢到 WorkBuddy 串行队列（首问本来也用不到底稿）
+  setTimeout(() => {
+    if (!fs.existsSync(path.join(dir, 'topic.json'))) return;
+    prepareTopic(dir, q).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
+  }, 1500).unref();
   return json(res, 200, { slug });
 }
 
@@ -466,9 +471,24 @@ async function ask(req, res, dir) {
 // 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径（--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。';
-// 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
+// Claude 后端只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
 const CLAUDE_MODEL = 'opus';
 const CLAUDE_EFFORT = 'high';
+// WorkBuddy 后端用的思考力度（minimal / low / medium / high / xhigh / max）和模型
+// 可在环境变量 VIBE_LEARNING_EFFORT / VIBE_LEARNING_MODEL 或 settings.json 的 workbuddyEffort / workbuddyModel 里配置
+const WORKBUDDY_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+function workbuddyEffort() {
+  const env = String(process.env.VIBE_LEARNING_EFFORT || '').trim().toLowerCase();
+  if (WORKBUDDY_EFFORTS.has(env)) return env;
+  const s = String(settings().workbuddyEffort || '').trim().toLowerCase();
+  return WORKBUDDY_EFFORTS.has(s) ? s : 'high';
+}
+function workbuddyModel() {
+  const env = String(process.env.VIBE_LEARNING_MODEL || '').trim();
+  if (env && !env.startsWith('-') && !/\s/.test(env)) return env;
+  const s = String(settings().workbuddyModel || '').trim();
+  return s && !s.startsWith('-') && !/\s/.test(s) ? s : '';
+}
 // 每种是 [能用的工具, 不用问就允许的]；没列进第二项的，--permission-mode dontAsk 下一律拒绝。
 // 工作目录和 --add-dir 的目录里本来就能读、能搜，不用列；写文件归 Edit(…) 管（也管 Write）
 const CLAUDE_TOOLS = {
@@ -476,7 +496,7 @@ const CLAUDE_TOOLS = {
   research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
 };
 const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
+const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 WorkBuddy 里说「让 Vibe Learning 能读我电脑上的文件」。';
 // 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
@@ -505,25 +525,163 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
-  const env = { ...process.env };
-  for (const k of SESSION_ENV) delete env[k];
+function startAgent(opts) {
+  const prefer = settings().agent;
+  if (prefer === 'claude') return startClaudeAgent(opts);
+  if (prefer === 'workbuddy') return startWorkBuddyAgent(opts);
+  // 默认：装了 WorkBuddy Code CLI（codebuddy）就用它；没装时回退到本机的 Claude Code
+  return workbuddyCli() ? startWorkBuddyAgent(opts) : startClaudeAgent(opts);
+}
+
+// ---------- WorkBuddy 后端：WorkBuddy Code CLI（codebuddy 命令） ----------
+// 优先用 Vibe Learning 专用凭据（数据目录下 codebuddy-auth.info，用 login-workbuddy.py 登录）；
+// 还没跑过专用登录时，回退到 codebuddy 默认登录的凭据文件。
+function isExec(p) { try { return fs.statSync(p).isFile() && fs.accessSync(p, fs.constants.X_OK) === undefined; } catch { return false; } }
+function findInPath(name) {
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    const p = dir && path.join(dir, name);
+    if (p && isExec(p)) return p;
+  }
+  return '';
+}
+// 找 WorkBuddy 的 codebuddy（WorkBuddy Code CLI）：环境变量 VIBE_LEARNING_CODEBUDDY → PATH 里的 codebuddy
+// （WorkBuddy.app 里自带的那个不算：它不能在终端登录，只能跟着 WorkBuddy 用）
+function workbuddyCli() {
+  const env = process.env.VIBE_LEARNING_CODEBUDDY;
+  if (env && isExec(env)) return env;
+  const fromPath = findInPath('codebuddy');
+  if (fromPath) return fromPath;
+  // 桌面图标启动时 PATH 不一定带 npm 的全局目录，补查几个常见安装位置
+  for (const p of [path.join(os.homedir(), '.npm-global/bin/codebuddy'), '/usr/local/bin/codebuddy', '/opt/homebrew/bin/codebuddy']) {
+    if (isExec(p)) return p;
+  }
+  return '';
+}
+// WorkBuddy 里的命令会在很复杂的环境里运行（带着 WorkBuddy 自己的会话变量、沙箱令牌）；子进程只给最基本的环境
+const AGENT_ENV_KEEP = /^(HOME|USER|LOGNAME|SHELL|PATH|TERM|TMPDIR|LANG|LC_[A-Z_]+|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|NODE_USE_ENV_PROXY|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy)$/;
+function cleanAgentEnv(extra) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (v != null && AGENT_ENV_KEEP.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+// WorkBuddy CLI 每次启动都会立刻刷新一次令牌（AuthRefresh trigger=immediate）。
+// 同一时刻跑多个 codebuddy 进程、或旧进程还没退出就启动新进程，会用同一个旧 refresh token 并发刷新，
+// 触发服务端 refresh token 重用保护而吊销整个会话。这里让 WorkBuddy 子进程在同一服务内串行执行：
+// 学习者的提问（learn / none）优先于后台开题（research），且取消时等子进程真正退出后再放锁。
+const wbQueue = [];
+let wbBusy = false;
+function wbPump() {
+  if (wbBusy || !wbQueue.length) return;
+  const idx = wbQueue.findIndex((t) => !t.low);
+  const task = wbQueue.splice(idx >= 0 ? idx : 0, 1)[0];
+  if (task.cancelled) { task.settle({ error: 'cancelled', text: '' }); return wbPump(); }
+  wbBusy = true;
+  task.start().finally(() => {
+    wbBusy = false;
+    wbPump();
+  });
+}
+function startWorkBuddyAgent(opts) {
+  const bin = workbuddyCli();
+  if (!bin) return { done: Promise.resolve({ error: 'no_cli', message: '找不到 WorkBuddy 的命令行工具', text: '' }), kill: () => {} };
+  let inner = null;
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  const task = {
+    low: opts.tools === 'research',
+    cancelled: false,
+    settle,
+    async start() {
+      const env = cleanAgentEnv();
+      const dedicated = path.join(ROOT, 'codebuddy-auth.info');
+      if (fs.existsSync(dedicated)) env.CODEBUDDY_AUTH_FILE_PATH = dedicated;
+      // 独立的配置目录，并关掉系统代理（本机代理转发模型请求会偶发断连）。
+      // codebuddy 在 dontAsk 下只认 settings.json 里的 permissions.allow（--allowedTools 不会自动放行写文件），
+      // 所以在这里按本次 tools 类型写入允许规则：只能往 files/ 里写、能上网查；没列进去的非交互下一律拒绝。
+      const cfgDir = path.join(ROOT, 'codebuddy-config');
+      try {
+        fs.mkdirSync(cfgDir, { recursive: true });
+        const sf = path.join(cfgDir, 'settings.json');
+        const cur = readJson(sf) || {};
+        cur['http.proxySupport'] = 'off';
+        const wide = settings().readAnywhere === true;
+        const allow = opts.tools === 'learn' ? ['WebSearch', 'WebFetch', 'Write(files/**)', 'Edit(files/**)'] : opts.tools === 'research' ? ['WebSearch', 'WebFetch'] : [];
+        if (allow.length && wide) allow.push('Read');
+        cur.permissions = { ...(cur.permissions || {}), allow };
+        const tmp = sf + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(cur, null, 2) + '\n');
+        fs.renameSync(tmp, sf);
+      } catch {}
+      env.CODEBUDDY_CONFIG_DIR = cfgDir;
+      // 桌面图标启动时 PATH 较精简，补上 /usr/local/bin 和 npm 全局目录，确保 env node 能找到 node
+      env.PATH = [path.join(os.homedir(), '.npm-global/bin'), '/usr/local/bin', env.PATH || '/usr/bin:/bin'].join(path.delimiter);
+      if (task.cancelled) return settle({ error: 'cancelled', text: '' });
+      inner = spawnAgent(bin, env, { label: 'codebuddy', model: 'workbuddy', opts, viaSettingsAllow: true });
+      const res = await inner.done;
+      settle(res);
+      // 等子进程真正退出（最多 3 秒兜底），避免取消后紧接着启动新进程触发并发 AuthRefresh
+      await Promise.race([inner.exited, sleep(3000)]);
+    },
+  };
+  wbQueue.push(task);
+  wbPump();
+  return {
+    done,
+    kill: () => {
+      task.cancelled = true;
+      if (inner) return inner.kill();
+      const idx = wbQueue.indexOf(task);
+      if (idx >= 0) {
+        wbQueue.splice(idx, 1);
+        settle({ error: 'cancelled', text: '' });
+      }
+    },
+  };
+}
+// 两个后端共用的启动、读 JSON 行、收集文字：除了模型和登录相关的参数，命令行参数都一样
+function spawnAgent(bin, env, { label, model, opts, viaSettingsAllow = false }) {
+  const { prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} } = opts;
   const t = CLAUDE_TOOLS[tools];
   const wide = t && settings().readAnywhere === true;
-  const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
-    '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
+  const allowArgs = viaSettingsAllow ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1]];
+  const access = !t ? [] : [...allowArgs, ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
+  const wbModel = model === 'claude' ? '' : workbuddyModel();
+  const modelArgs = model === 'claude'
+    ? ['--safe-mode', '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT]
+    : [...(wbModel ? ['--model', wbModel] : []), '--effort', workbuddyEffort()];
+  const child = spawn(bin, [
+    '-p', '--tools', t ? t[0] : '', ...access,
     '--strict-mcp-config', '--no-session-persistence',
-    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
+    ...modelArgs, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
     '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
   ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '';
   let stderr = '';
   let settle;
+  let markExited;
   const done = new Promise((r) => { settle = r; });
+  const exited = new Promise((r) => { markExited = r; });
   let over = false;
-  const finish = (o) => { if (!over) { over = true; settle(o); } };
-  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text }));
+  // 防止模型陷入失控输出或无限思考（codebuddy 默认 idle 超时 20 分钟，活跃循环不会被拦住）
+  const timeoutMs = Number(process.env.VIBE_LEARNING_TIMEOUT_MS) > 0 ? Number(process.env.VIBE_LEARNING_TIMEOUT_MS) : 300_000;
+  const maxOutputChars = Number(process.env.VIBE_LEARNING_MAX_OUTPUT) > 0 ? Number(process.env.VIBE_LEARNING_MAX_OUTPUT) : 120_000;
+  let timer = null;
+  const finish = (o) => {
+    if (over) return;
+    over = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    settle(o);
+  };
+  timer = setTimeout(() => {
+    if (over) return;
+    finish({ error: 'timeout', message: `agent exceeded ${timeoutMs}ms`, text });
+    child.kill('SIGTERM');
+  }, timeoutMs);
+  timer.unref();
+  child.on('error', (e) => {
+    finish({ error: e.code === 'ENOENT' ? 'no_cli' : 'upstream_error', message: e.message, text });
+    markExited();
+  });
   child.stdin.on('error', () => {});
   child.stdin.end(prompt);
   child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
@@ -531,8 +689,14 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
     let o;
     try { o = JSON.parse(line); } catch { return; }
     if (o.type === 'stream_event' && o.event?.type === 'content_block_delta' && o.event.delta?.type === 'text_delta') {
+      if (over) return;
       text += o.event.delta.text;
-      if (!over) onDelta(o.event.delta.text);
+      if (text.length > maxOutputChars) {
+        finish({ error: 'output_limit', message: `output exceeded ${maxOutputChars} chars`, text: text.slice(0, maxOutputChars) });
+        child.kill('SIGTERM');
+        return;
+      }
+      onDelta(o.event.delta.text);
     } else if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
       for (const c of o.message.content) {
         if (c?.type !== 'tool_use') continue;
@@ -540,16 +704,27 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
         if (!over) onStatus(toolStatus(c.name, c.input));
       }
     } else if (o.type === 'result') {
-      if (o.is_error || o.subtype !== 'success') finish({ error: errorCode(o.result ?? o.subtype), message: String(o.result ?? o.subtype ?? '').slice(0, 400), text });
-      else finish({ text: typeof o.result === 'string' && o.result ? o.result : text, model: CLAUDE_MODEL });
+      if (o.is_error || o.subtype !== 'success') {
+        const errors = (Array.isArray(o.errors) ? o.errors : []).map((e) => (typeof e === 'string' ? e : JSON.stringify(e)));
+        const why = [o.result, o.subtype, ...errors].filter(Boolean).join(' | ');
+        finish({ error: errorCode(why), message: why.slice(0, 600), text });
+      } else finish({ text: typeof o.result === 'string' && o.result ? o.result : text, model });
     }
   });
   child.on('close', () => {
+    markExited();
     if (over) return;
-    if (stderr.trim()) console.error(new Date().toISOString(), 'claude -p：', stderr.trim().slice(-800));
-    finish(text ? { text, model: CLAUDE_MODEL } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
+    if (stderr.trim()) console.error(new Date().toISOString(), label + ' -p：', stderr.trim().slice(-800));
+    finish(text ? { text, model } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
   });
-  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+  return { done, exited, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+}
+
+// ---------- Claude Code 后端（回退）：claude -p ----------
+function startClaudeAgent(opts) {
+  const env = { ...process.env };
+  for (const k of SESSION_ENV) delete env[k];
+  return spawnAgent('claude', env, { label: 'claude', model: 'claude', opts });
 }
 
 function toolStatus(name, input) {
@@ -576,10 +751,10 @@ function flatten(turns) {
 
 function errorCode(msg) {
   const s = String(msg ?? '');
-  if (/not logged in|log ?in|\/login|auth|credential|api key|401/i.test(s)) return 'session_expired';
-  // 连不上 Anthropic：多半是网络或代理
+  if (/not logged in|log ?in|\/login|auth|credential|api key|401|authentication required|unauthorized/i.test(s)) return 'session_expired';
+  // 连不上模型服务：多半是网络或代理
   if (/ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Unable to connect|fetch failed|network|socket hang up|timed? ?out/i.test(s)) return 'network';
-  if (/rate.?limit|usage limit|limit reached|overloaded|429|529/i.test(s)) return 'rate_limited';
+  if (/rate.?limit|usage limit|limit reached|overloaded|429|529|subscription|quota|403/i.test(s)) return 'rate_limited';
   if (/prompt is too long|too long|context length/i.test(s)) return 'prompt_too_large';
   return 'upstream_error';
 }

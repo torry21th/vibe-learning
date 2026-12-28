@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 装好以后做的事：install.sh 最后运行它。图标坏了、程序挪了地方，也可以单独运行：node setup.mjs
-//   1. 确认 Claude Code 在、登录了
+//   1. 看看本机有没有能回答的 AI 命令行：WorkBuddy 的 codebuddy 优先，没有就看 Claude Code
 //   2. 在「应用程序」里做「Vibe Learning」图标（mac/make-app.mjs）
 //   3. 桌面上放一个指向它的快捷方式
 //   4. 打开它：服务在后台开起来，浏览器打开首页
@@ -26,17 +26,17 @@ if (process.platform !== 'darwin') {
   process.exit(1);
 }
 
-// 1. Claude Code
-let claude = '';
-try { claude = execFileSync('/bin/sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim(); } catch { /* 没有 */ }
-if (!claude) {
-  console.error('找不到 Claude Code（claude 命令）。先装好它并登录，再运行一次。');
-  process.exit(1);
+// 1. AI 命令行：WorkBuddy Code CLI（codebuddy）优先，其次 Claude Code
+function which(bin) {
+  try { return execFileSync('/bin/sh', ['-c', `command -v ${bin}`], { encoding: 'utf8' }).trim(); } catch { return ''; }
 }
-try {
-  const st = JSON.parse(execFileSync(claude, ['auth', 'status'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000 }));
-  if (st && st.loggedIn === false) notes.push('Claude Code 还没登录：在终端运行 claude，照提示登录一次，再回来用。');
-} catch { /* 老版本没有这条命令，不管它 */ }
+const codebuddy = process.env.VIBE_LEARNING_CODEBUDDY || which('codebuddy');
+const claude = which('claude');
+if (!codebuddy && !claude) {
+  notes.push('这台电脑上还没装 WorkBuddy Code CLI（codebuddy），也没有 Claude Code。装好并登录其中一个，页面才能回答问题（见 README 的「安装」）。');
+} else if (!codebuddy && claude) {
+  notes.push('还没装 WorkBuddy Code CLI（codebuddy），页面会先用本机的 Claude Code（claude）回答。想用 WorkBuddy 回答：装好 WorkBuddy Code CLI 并在终端运行 codebuddy 登录一次（见 README）。');
+}
 
 // 2. 图标
 fs.mkdirSync(DATA, { recursive: true });
@@ -76,18 +76,18 @@ console.log(`
 
 以后怎么打开
   · 点桌面上的「${NAME}」（「应用程序」里也有，可以拖到程序坞）
-  · 或者在 Claude Code 里打 /vibe-learning
+  · 或者在 WorkBuddy 里打 /vibe-learning
 
 怎么用
   1. 在首页写一句想学的东西，按回车。AI 一边讲一边画图；有先后的事，图会分几页，点「下一步」往下翻。
-  2. 哪一段没看懂，用鼠标选中它，点「问 Claude」，问答会挂在旁边。
+  2. 哪一段没看懂，用鼠标选中它，点「问 WorkBuddy」，问答会挂在旁边。
   3. 想看看自己懂没懂：鼠标移到回答上，点右上角的复述图标，用自己的话讲一遍，AI 会把你讲的画出来，帮你改对。
 
 要知道的
-  · 用的是你自己 Claude Code 的额度。每个回答都用 Opus 认真想，比平时聊天花得多。
+  · 回答问题优先用 WorkBuddy Code CLI（codebuddy）；本机没装时用 Claude Code。每个回答都认真想，比平时聊天花得多。
   · 学习记录只存在这台电脑上（${DATA.replace(os.homedir(), '~')}）。
-  · AI 只读得到每个学习项目自己的文件夹。想让它讲你电脑上的代码、软件，在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。
-  · 更新：在 Claude Code 里说「更新 Vibe Learning」。
+  · AI 只读得到每个学习项目自己的文件夹。想让它讲你电脑上的代码、软件，在 WorkBuddy 里说「让 Vibe Learning 能读我电脑上的文件」。
+  · 更新：在 WorkBuddy 里说「更新 Vibe Learning」。
 ${notes.length ? '\n还要注意\n' + notes.map((n) => '  · ' + n).join('\n') + '\n' : ''}`);
 
 function writable(dir) {
